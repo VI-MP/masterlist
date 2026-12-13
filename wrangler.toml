@@ -1,0 +1,10 @@
+# masterlist.vimp.app: the public server list (POST /heartbeat, GET /servers). Released servers and launchers call
+# this hostname directly, so it must never change. A push to main publishes it (.github/workflows/deploy.yml).
+name = "vimp-masterlist"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+routes = [{ pattern = "masterlist.vimp.app", custom_domain = true }]
+
+# The list itself. Not a secret: only this account's Workers can use it.
+kv_namespaces = [{ binding = "SERVERS", id = "6ebb26d317b74293b78fc85164ae92d3" }]

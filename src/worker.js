@@ -1,6 +1,11 @@
 // masterlist.vimp.app: the public server list. Servers POST /heartbeat, the launcher and vimp.app GET /servers.
 // The list lives in the KV namespace bound as SERVERS (wrangler.toml); each entry expires 120 s after its last heartbeat.
+// official.json: the "ip:port" of the servers the launcher marks OFFICIAL. Only this list says so (a server cannot
+// claim it in its heartbeat); edit it and push to main to change it.
 import { connect } from "cloudflare:sockets";
+import officialList from "../official.json";
+
+const OFFICIAL = new Set(officialList.map((a) => String(a).trim().toLowerCase()));
 
 const CORS = {"access-control-allow-origin":"*","access-control-allow-methods":"GET,POST,OPTIONS","access-control-allow-headers":"content-type"};
 const json = (o, s) => new Response(JSON.stringify(o), {status: s||200, headers: Object.assign({"content-type":"application/json; charset=utf-8","cache-control":"no-store"}, CORS)});
@@ -41,9 +46,9 @@ export default {
       const out = [];
       for (const k of list.keys) {
         const r = await env.SERVERS.get(k.name, "json");
-        if (r && (all || r.verified)) out.push({name: r.name, ip: r.ip, port: r.port, players: r.players, max_players: r.max_players, version: r.version, verified: r.verified, locked: r.locked === true});
+        if (r && (all || r.verified)) out.push({name: r.name, ip: r.ip, port: r.port, players: r.players, max_players: r.max_players, version: r.version, verified: r.verified, locked: r.locked === true, official: OFFICIAL.has((r.ip + ":" + r.port).toLowerCase())});
       }
-      out.sort((a, b) => b.players - a.players);
+      out.sort((a, b) => b.official - a.official || b.players - a.players);
       return json({servers: out});
     }
     if (url.pathname === "/") return json({service: "VI:MP masterlist", endpoints: ["POST /heartbeat", "GET /servers"]});

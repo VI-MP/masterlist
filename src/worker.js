@@ -11,6 +11,11 @@ const CORS = {"access-control-allow-origin":"*","access-control-allow-methods":"
 const json = (o, s) => new Response(JSON.stringify(o), {status: s||200, headers: Object.assign({"content-type":"application/json; charset=utf-8","cache-control":"no-store"}, CORS)});
 const clean = (v, n) => String(v == null ? "" : v).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, n);
 const int = (v, lo, hi) => { v = Number(v); return Number.isInteger(v) && v >= lo && v <= hi ? v : null; };
+// How long a /servers answer is reused at each Cloudflare location. Heartbeats come once a minute, so a few seconds
+// of reuse changes nothing a player sees, and a burst of launchers and page loads costs one KV list instead of many.
+const LIST_CACHE_S = 5;
+// A /servers entry, from a heartbeat record (the KV value, or the same record kept as the key's metadata).
+const entry = (r) => ({name: r.name, ip: r.ip, port: r.port, players: r.players, max_players: r.max_players, version: r.version, verified: r.verified, locked: r.locked === true, official: OFFICIAL.has((r.ip + ":" + r.port).toLowerCase())});
 async function reachable(ip, port) {
   try {
     const sock = connect({hostname: ip, port: port});
@@ -21,7 +26,7 @@ async function reachable(ip, port) {
   } catch (e) { return false; }
 }
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (req.method === "OPTIONS") return new Response(null, {status: 204, headers: CORS});
     if (url.pathname === "/heartbeat") {
@@ -37,19 +42,32 @@ export default {
       let checked = prev ? prev.checked : 0;
       if (!verified) { verified = await reachable(ip, port); checked = Date.now(); }
       const rec = {name, ip, port, players, max_players: int(b.max_players, 0, 1000), version: clean(b.version, 24), verified, locked: b.locked === true, checked, seen: Date.now()};
-      await env.SERVERS.put(key, JSON.stringify(rec), {expirationTtl: 120});
+      // The record goes in the value and in the key's metadata too: list() returns the metadata, so GET /servers reads
+      // the whole list in one call instead of one KV get per server (each up to a few hundred ms on a cold location).
+      await env.SERVERS.put(key, JSON.stringify(rec), {expirationTtl: 120, metadata: rec});
       return json({ok: true, verified, ttl: 120});
     }
     if (url.pathname === "/servers") {
-      const list = await env.SERVERS.list({prefix: "s:"});
       const all = url.searchParams.get("all") === "1";
-      const out = [];
-      for (const k of list.keys) {
-        const r = await env.SERVERS.get(k.name, "json");
-        if (r && (all || r.verified)) out.push({name: r.name, ip: r.ip, port: r.port, players: r.players, max_players: r.max_players, version: r.version, verified: r.verified, locked: r.locked === true, official: OFFICIAL.has((r.ip + ":" + r.port).toLowerCase())});
-      }
+      const cache = caches.default;
+      const cacheKey = new Request(url.origin + "/servers" + (all ? "?all=1" : ""));
+      const hit = await cache.match(cacheKey);
+      if (hit) return new Response(hit.body, {status: 200, headers: json({}).headers});
+      const keys = [];
+      let cursor;
+      do {
+        const page = await env.SERVERS.list({prefix: "s:", cursor});
+        keys.push(...page.keys);
+        cursor = page.list_complete ? undefined : page.cursor;
+      } while (cursor);
+      // A key written before records were kept as metadata has none: read those few in parallel, not one by one.
+      const recs = await Promise.all(keys.map((k) => k.metadata || env.SERVERS.get(k.name, "json").catch(() => null)));
+      const out = recs.filter((r) => r && (all || r.verified)).map(entry);
       out.sort((a, b) => b.official - a.official || b.players - a.players);
-      return json({servers: out});
+      const res = json({servers: out});
+      const stored = new Response(res.clone().body, {headers: {"content-type": "application/json; charset=utf-8", "cache-control": "max-age=" + LIST_CACHE_S}});
+      ctx.waitUntil(cache.put(cacheKey, stored));
+      return res;
     }
     if (url.pathname === "/") return json({service: "VI:MP masterlist", endpoints: ["POST /heartbeat", "GET /servers"]});
     return json({error: "not found"}, 404);

@@ -4,6 +4,7 @@
 // claim it in its heartbeat); edit it and push to main to change it.
 import { connect } from "cloudflare:sockets";
 import officialList from "../official.json";
+import { launcherSeen, sample } from "./metrics.js";
 
 const OFFICIAL = new Set(officialList.map((a) => String(a).trim().toLowerCase()));
 
@@ -25,7 +26,24 @@ async function reachable(ip, port) {
     return true;
   } catch (e) { return false; }
 }
+// Every heartbeat record in the list (expired ones are already gone from KV).
+async function records(env) {
+  const keys = [];
+  let cursor;
+  do {
+    const page = await env.SERVERS.list({prefix: "s:", cursor});
+    keys.push(...page.keys);
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  // A key written before records were kept as metadata has none: read those few in parallel, not one by one.
+  return Promise.all(keys.map((k) => k.metadata || env.SERVERS.get(k.name, "json").catch(() => null)));
+}
 export default {
+  // The cron (wrangler.toml): a sample of the list for VI:MP's metrics (src/metrics.js). Nothing without METRICS.
+  async scheduled(event, env, ctx) {
+    if (!env.METRICS) return;
+    await sample(env, await records(env), event.scheduledTime || Date.now());
+  },
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (req.method === "OPTIONS") return new Response(null, {status: 204, headers: CORS});
@@ -48,20 +66,13 @@ export default {
       return json({ok: true, verified, ttl: 120});
     }
     if (url.pathname === "/servers") {
+      ctx.waitUntil(launcherSeen(env, req).catch((e) => console.log("metrics: " + e)));
       const all = url.searchParams.get("all") === "1";
       const cache = caches.default;
       const cacheKey = new Request(url.origin + "/servers" + (all ? "?all=1" : ""));
       const hit = await cache.match(cacheKey);
       if (hit) return new Response(hit.body, {status: 200, headers: json({}).headers});
-      const keys = [];
-      let cursor;
-      do {
-        const page = await env.SERVERS.list({prefix: "s:", cursor});
-        keys.push(...page.keys);
-        cursor = page.list_complete ? undefined : page.cursor;
-      } while (cursor);
-      // A key written before records were kept as metadata has none: read those few in parallel, not one by one.
-      const recs = await Promise.all(keys.map((k) => k.metadata || env.SERVERS.get(k.name, "json").catch(() => null)));
+      const recs = await records(env);
       const out = recs.filter((r) => r && (all || r.verified)).map(entry);
       out.sort((a, b) => b.official - a.official || b.players - a.players);
       const res = json({servers: out});

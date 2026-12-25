@@ -5,6 +5,8 @@
 import { connect } from "cloudflare:sockets";
 import officialList from "../official.json";
 import { launcherSeen, sample } from "./metrics.js";
+import { atLeast, count, ping, validId } from "./online.js";
+export { Online } from "./online.js";
 
 const OFFICIAL = new Set(officialList.map((a) => String(a).trim().toLowerCase()));
 
@@ -65,6 +67,16 @@ export default {
       await env.SERVERS.put(key, JSON.stringify(rec), {expirationTtl: 120, metadata: rec});
       return json({ok: true, verified, ttl: 120});
     }
+    // An open launcher says so (src/online.js). Its IP only limits how often: it is not kept.
+    if (url.pathname === "/online") {
+      if (req.method !== "POST") return json({error: "use POST"}, 405);
+      let b; try { b = await req.json(); } catch (e) { return json({error: "invalid json"}, 400); }
+      if (!b || !validId(b.id)) return json({error: "need id"}, 400);
+      const { success } = await env.ONLINE_LIMIT.limit({key: req.headers.get("cf-connecting-ip") || ""});
+      if (!success) return json({error: "too many"}, 429);
+      await ping(env, b.id);
+      return json({ok: true});
+    }
     if (url.pathname === "/servers") {
       ctx.waitUntil(launcherSeen(env, req).catch((e) => console.log("metrics: " + e)));
       const all = url.searchParams.get("all") === "1";
@@ -72,15 +84,16 @@ export default {
       const cacheKey = new Request(url.origin + "/servers" + (all ? "?all=1" : ""));
       const hit = await cache.match(cacheKey);
       if (hit) return new Response(hit.body, {status: 200, headers: json({}).headers});
-      const recs = await records(env);
+      const [recs, open] = await Promise.all([records(env), count(env)]);
       const out = recs.filter((r) => r && (all || r.verified)).map(entry);
       out.sort((a, b) => b.official - a.official || b.players - a.players);
-      const res = json({servers: out});
+      const online = atLeast(open, out);
+      const res = json(online === null ? {servers: out} : {servers: out, online});
       const stored = new Response(res.clone().body, {headers: {"content-type": "application/json; charset=utf-8", "cache-control": "max-age=" + LIST_CACHE_S}});
       ctx.waitUntil(cache.put(cacheKey, stored));
       return res;
     }
-    if (url.pathname === "/") return json({service: "VI:MP masterlist", endpoints: ["POST /heartbeat", "GET /servers"]});
+    if (url.pathname === "/") return json({service: "VI:MP masterlist", endpoints: ["POST /heartbeat", "GET /servers", "POST /online"]});
     return json({error: "not found"}, 404);
   }
 };

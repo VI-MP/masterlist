@@ -17,6 +17,21 @@ kv_namespaces = [{ binding = "SERVERS", id = "6ebb26d317b74293b78fc85164ae92d3" 
 # database_name = "vimp-metrics"
 # database_id = "<id from wrangler d1 create>"
 
+# Who has VI:MP open right now (src/online.js): one object that counts in memory and stores nothing.
+[[durable_objects.bindings]]
+name = "ONLINE"
+class_name = "Online"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Online"]
+
+# POST /online: how often one IP may call it, per minute (a launcher does once every 2 minutes).
+[[ratelimits]]
+name = "ONLINE_LIMIT"
+namespace_id = "7788"
+simple = { limit = 20, period = 60 }
+
 # A sample of the list every 5 minutes, for the metrics above.
 [triggers]
 crons = ["*/5 * * * *"]

@@ -30,7 +30,7 @@ random `id` (32 hex digits) every 2 minutes while it, or a game it started, is o
 minutes after its last one.
 
 - **Anonymous:** the id is made each time the launcher opens and is not saved on the PC. Here it stays only in the
-  memory of one Durable Object until it stops counting: no storage, and no IP, name or version beside it. The IP is only
+  memory of one Durable Object until it stops counting: it is never stored, and there is no IP, name or version beside it. The IP is only
   used to limit how often one address may call (`[[ratelimits]]` in `wrangler.toml`).
 - **Never fewer than who is playing:** launchers from before this count do not send it, so `online` is at least the sum
   of `players`.

@@ -7,9 +7,10 @@ The public server list: the Cloudflare Worker `vimp-masterlist`, with the list i
 |---|---|
 | `POST /heartbeat` `{name, port, players, max_players, version, locked}` | Every public VI:MP server, about once a minute. The Worker checks the server is reachable on that port (once every 10 min) and keeps it for 120 s. |
 | `GET /servers` (`?all=1` includes unverified) | The launcher (Servers > Public) and vimp.app. |
+| `POST /online` `{id}` | An open launcher, every 2 minutes (see [Who is online](#who-is-online)). |
 
 Each `/servers` entry: `{name, ip, port, players, max_players, version, verified, locked, official}`, official
-servers first, then by players.
+servers first, then by players. Beside `servers`, the answer has `online`: how many people have VI:MP open.
 
 Each heartbeat record is also kept as its KV key's metadata, so `/servers` is one KV `list()` with no `get` per
 server, and each Cloudflare location reuses the answer for 5 s (`LIST_CACHE_S` in `src/worker.js`).
@@ -21,6 +22,25 @@ Released servers and launchers have `masterlist.vimp.app` built in: the hostname
 working as they are.
 
 A push to `main` publishes it (`.github/workflows/deploy.yml`). Locally: `npx wrangler dev`.
+
+## Who is online
+
+`online` in `GET /servers` counts the launchers open right now, playing or not (`src/online.js`). Each one sends a
+random `id` (32 hex digits) every 2 minutes while it, or a game it started, is open, and stops counting 4 and a half
+minutes after its last one.
+
+- **Anonymous:** the id is made each time the launcher opens and is not saved on the PC. Here it stays only in the
+  memory of one Durable Object until it stops counting: no storage, and no IP, name or version beside it. The IP is only
+  used to limit how often one address may call (`[[ratelimits]]` in `wrangler.toml`).
+- **Never fewer than who is playing:** launchers from before this count do not send it, so `online` is at least the sum
+  of `players`.
+- **`online` is missing** for about 2 minutes after a deploy, while the memory fills again, or if the count fails. The
+  list goes out all the same, and the launcher and vimp.app then show only servers and playing.
+
+Anyone can send made-up ids, as anyone can announce a server with made-up players: it is a number to look at, not one to
+decide anything on.
+
+Tests: `node --test test/*.test.mjs` (the deploy runs them first).
 
 ## Metrics
 

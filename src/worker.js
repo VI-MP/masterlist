@@ -4,6 +4,7 @@
 // claim it in its heartbeat); edit it and push to main to change it.
 import { connect } from "cloudflare:sockets";
 import officialList from "../official.json";
+import { ipv4, parseAddress, proves, sha256hex } from "./listing.js";
 import { launcherSeen, sample } from "./metrics.js";
 import { atLeast, count, ping, validId } from "./online.js";
 export { Online } from "./online.js";
@@ -54,14 +55,28 @@ export default {
       let b; try { b = await req.json(); } catch (e) { return json({error: "invalid json"}, 400); }
       const name = clean(b.name, 64), port = int(b.port, 1, 65535), players = int(b.players, 0, 1000);
       if (!name || port === null || players === null) return json({error: "need name, port, players"}, 400);
-      const ip = req.headers.get("cf-connecting-ip") || "";
+      let ip = req.headers.get("cf-connecting-ip") || "", listed = port, proof;
       if (!ip) return json({error: "no ip"}, 400);
-      const key = "s:" + ip + ":" + port;
+      // A server behind a proxy or tunnel names its public address (src/listing.js). Never fall back to the
+      // heartbeat's IP: that is the one the owner is hiding.
+      let address;
+      if (b.address !== undefined) {
+        address = parseAddress(b.address);
+        ip = address && typeof b.key === "string" ? await ipv4(address.host).catch(() => null) : null;
+        if (!ip) return json({ok: false, error: "bad address"});
+        listed = address.port;
+        proof = await sha256hex(b.key);
+      }
+      const key = "s:" + ip + ":" + listed;
       const prev = await env.SERVERS.get(key, "json");
-      let verified = prev && prev.verified && Date.now() - prev.checked < 600000;
+      let verified = prev && prev.verified && prev.proof === proof && Date.now() - prev.checked < 600000;
       let checked = prev ? prev.checked : 0;
-      if (!verified) { verified = await reachable(ip, port); checked = Date.now(); }
-      const rec = {name, ip, port, players, max_players: int(b.max_players, 0, 1000), version: clean(b.version, 24), verified, locked: b.locked === true, checked, seen: Date.now()};
+      if (!verified) {
+        verified = address ? await proves(connect, ip, listed, address.host, proof) : await reachable(ip, listed);
+        checked = Date.now();
+      }
+      if (address && !verified) return json({ok: false, error: "address not verified"});
+      const rec = {name, ip, port: listed, proof, players, max_players: int(b.max_players, 0, 1000), version: clean(b.version, 24), verified, locked: b.locked === true, checked, seen: Date.now()};
       // The record goes in the value and in the key's metadata too: list() returns the metadata, so GET /servers reads
       // the whole list in one call instead of one KV get per server (each up to a few hundred ms on a cold location).
       await env.SERVERS.put(key, JSON.stringify(rec), {expirationTtl: 120, metadata: rec});

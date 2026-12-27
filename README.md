@@ -5,7 +5,7 @@ The public server list: the Cloudflare Worker `vimp-masterlist`, with the list i
 
 | Endpoint | Who calls it |
 |---|---|
-| `POST /heartbeat` `{name, port, players, max_players, version, locked}` | Every public VI:MP server, about once a minute. The Worker checks the server is reachable on that port (once every 10 min) and keeps it for 120 s. |
+| `POST /heartbeat` `{name, port, players, max_players, version, locked, address?, key?}` | Every public VI:MP server, about once a minute. The Worker checks the server is reachable on that port (once every 10 min) and keeps it for 120 s. |
 | `GET /servers` (`?all=1` includes unverified) | The launcher (Servers > Public) and vimp.app. |
 | `POST /online` `{id}` | An open launcher, every 2 minutes (see [Who is online](#who-is-online)). |
 
@@ -14,6 +14,8 @@ servers first, then by players. Beside `servers`, the answer has `online`: how m
 
 Each heartbeat record is also kept as its KV key's metadata, so `/servers` is one KV `list()` with no `get` per
 server, and each Cloudflare location reuses the answer for 5 s (`LIST_CACHE_S` in `src/worker.js`).
+
+**Behind a proxy or tunnel:** a heartbeat with `address` (`host:port`) and `key` is listed at that address, its name resolved to IPv4, only when `http://<address>/info.json` says `"listingKey"` = SHA-256 of `key` (`src/listing.js`). Otherwise it is not listed at all.
 
 **Official servers:** `official.json` lists them as `"ip:port"` (the address the server's heartbeat comes from).
 Add or take one out there and push to `main`: it is live in about a minute. A server cannot mark itself official.
